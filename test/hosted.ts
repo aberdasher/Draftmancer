@@ -451,6 +451,107 @@ describe("Hosted sessions", function () {
 				expect(again.status).to.equal(409);
 			});
 
+			/** Every seating list `c` receives from now on, as seat names. */
+			function watchSeating(session: (typeof Sessions)[string], c: ReturnType<typeof connectClient>) {
+				const lists: string[][] = [];
+				const nameOf = (userID: string) => session.seats.find((s) => s.userID === userID)?.name ?? userID;
+				c.on("sessionUsers", (users: { userID: string }[]) => lists.push(users.map((u) => nameOf(u.userID))));
+				return lists;
+			}
+
+			/** Watches `c` from the moment the lists already on their way have arrived (none for 150 ms). */
+			async function watchSettled(session: (typeof Sessions)[string], c: ReturnType<typeof connectClient>) {
+				const lists = watchSeating(session, c);
+				for (let count = -1; count !== lists.length;) {
+					count = lists.length;
+					await new Promise((r) => setTimeout(r, 150));
+				}
+				lists.length = 0;
+				return lists;
+			}
+
+			it("players waiting for the start see the seating that was set", async function () {
+				const players = ["Alice", "Bob", "Carol", "Dave", "Erin", "Frank"];
+				const order = ["Dave", "Alice", "Frank", "Bob", "Erin", "Carol"];
+				const session = await hostedSession("hosted-seating-shown", players);
+				const joined = await seatEveryone(session);
+				const seen = await watchSettled(session, joined.Alice.c);
+
+				expect((await api("put", `${session.id}/seating`, { order })).status).to.equal(200);
+				await until(() => seen.length > 0, "the seating to reach the waiting players");
+				expect(seen).to.deep.equal([order]);
+
+				// The same seating again changes nothing on screen, and sends nothing: each list resets the
+				// players' ready indicators.
+				expect((await api("put", `${session.id}/seating`, { order })).status).to.equal(200);
+				await new Promise((r) => setTimeout(r, 100));
+				expect(seen).to.deep.equal([order]);
+			});
+
+			it("players joining after the seating was set take their places in it", async function () {
+				const players = ["Alice", "Bob", "Carol", "Dave"];
+				const order = ["Carol", "Alice", "Dave", "Bob"];
+				const session = await hostedSession("hosted-seating-join", players);
+				expect((await api("put", `${session.id}/seating`, { order })).status).to.equal(200);
+
+				// Joining one at a time in another order: each newcomer slots into the seating, never at random,
+				// and the players already waiting never see another order, not even for a moment.
+				const joining = ["Bob", "Dave", "Alice", "Carol"];
+				const { Bob } = await seatEveryone(session, ["Bob"]);
+				const seen = watchSeating(session, Bob.c);
+				for (const [n, name] of joining.entries()) {
+					if (n > 0) await seatEveryone(session, [name]);
+					const present = order.filter((o) => joining.slice(0, n + 1).includes(o));
+					if (n > 0) await until(() => seen.at(-1)?.length === present.length, `${name} to be shown`);
+					expect(
+						session.getSortedHumanPlayersIDs().map((id) => session.seats.find((s) => s.userID === id)!.name)
+					).to.deep.equal(present);
+				}
+				for (const list of seen) expect(list).to.deep.equal(order.filter((o) => list.includes(o)));
+			});
+
+			it("a players update shows the new seat order to the waiting players", async function () {
+				const session = await hostedSession("hosted-players-shown", ["Alice", "Bob", "Carol", "Dave"]);
+				const { Alice } = await seatEveryone(session);
+				const seen = await watchSettled(session, Alice.c);
+				const players = ["Dave", "Carol", "Bob", "Alice"];
+				expect((await api("put", `${session.id}/players`, { players })).status).to.equal(200);
+				await until(() => seen.length > 0, "the new order to reach the waiting players");
+				expect(seen.at(-1)).to.deep.equal(players);
+			});
+
+			it("a player whose seat a players update removes stays shown last until they are sent away", async function () {
+				const session = await hostedSession("hosted-players-removed", ["Alice", "Bob", "Carol"]);
+				const { Alice } = await seatEveryone(session);
+				const seen = await watchSettled(session, Alice.c);
+				// Once the update has run, Bob no longer has a seat: he shows under his former seat ID.
+				const bob = session.seats[1].userID;
+				expect(
+					(await api("put", `${session.id}/players`, { players: ["Carol", "Erin", "Alice"] })).status
+				).to.equal(200);
+				await until(() => seen.at(-1)?.join() === "Carol,Alice", "Bob to be sent away");
+				// Bob, unseated but still connected for a moment, is never shown ahead of a seat.
+				for (const list of seen) expect(list.filter((n) => n !== bob)).to.deep.equal(["Carol", "Alice"]);
+				for (const list of seen) if (list.includes(bob)) expect(list.at(-1)).to.equal(bob);
+			});
+
+			it("a seat holder rejoining an ended draft is not reseated", async function () {
+				const session = await hostedSession("hosted-seating-ended", ["Alice", "Bob"]);
+				const joined = await seatEveryone(session);
+				expect((await api("post", `${session.id}/start`)).status).to.equal(200);
+				await until(() => session.drafting, "the draft to start");
+				expect((await api("post", `${session.id}/stop`)).status).to.equal(200);
+				await until(() => !session.drafting, "the draft to end");
+				let reseated = 0;
+				const setSeating = session.setSeating.bind(session);
+				session.setSeating = (seating) => (++reseated, setSeating(seating));
+				joined.Bob.c.disconnect();
+				await until(() => !session.seats[1].connected, "Bob to leave");
+				connect(session.id, "Bob");
+				await until(() => session.seats[1].connected, "Bob to rejoin");
+				expect(reseated).to.equal(0);
+			});
+
 			it("seating must be a permutation of the seat names", async function () {
 				const session = await hostedSession("hosted-seating-invalid", ["Alice", "Bob", "Carol"]);
 				for (const order of [
