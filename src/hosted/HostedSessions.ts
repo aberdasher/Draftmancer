@@ -239,6 +239,37 @@ export function recordSeatReady(session: Session, userID: UserID, readyState: Re
 const isPermutationOf = (names: string[], of: string[]) =>
 	names.length === of.length && new Set(names).size === names.length && names.every((n) => of.includes(n));
 
+/**
+ * The room's players in seat order, `joining` (a seat holder about to enter) included. Anyone in the room without a
+ * seat (one whose seat a players update just removed, on their way out) keeps their place after the seated players.
+ */
+function seatOrder(session: Session, joining?: UserID): UserID[] {
+	const seated = session.seats
+		.map((seat) => seat.userID)
+		.filter((userID) => session.users.has(userID) || userID === joining);
+	const others = session.userOrder.filter((userID) => session.users.has(userID) && !seated.includes(userID));
+	return [...seated, ...others];
+}
+
+/**
+ * Shows the gathering room the organizer's seat order (userOrder is what Draftmancer displays). An unchanged order
+ * sends nothing, since every seating list resets the players' ready indicators.
+ */
+export function showSeatOrder(session: Session) {
+	if (notGathering(session)) return;
+	const order = seatOrder(session);
+	if (!isDeepStrictEqual(order, session.userOrder)) session.setSeating(order);
+}
+
+/**
+ * Puts a seat holder about to join a gathering session at their seat in userOrder, so Draftmancer does not seat them
+ * at random: the room then receives one seating list for the join, already in seat order.
+ */
+export function placeInSeatOrder(session: Session, userID: UserID) {
+	if (notGathering(session)) return;
+	session.userOrder = seatOrder(session, userID);
+}
+
 /** Orders the seats as `order`, a permutation of the seat names; the draft seats players in this order. */
 export function setHostedSeating(session: Session, order: string[]): HostedRefusal | null {
 	const refusal = notGathering(session);
@@ -247,6 +278,7 @@ export function setHostedSeating(session: Session, order: string[]): HostedRefus
 	if (!isPermutationOf(order, names))
 		return { status: 400, body: { error: "The order must name every seat exactly once." } };
 	session.seats = order.map((name) => session.seats.find((seat) => seat.name === name)!);
+	showSeatOrder(session);
 	return null;
 }
 
@@ -278,6 +310,7 @@ export function setHostedPlayers(session: Session, players: string[]): HostedRef
 	);
 	if (session.hostedSpec) session.hostedSpec.players = [...players];
 	clearReadyCheck(session);
+	showSeatOrder(session);
 	for (const seat of removed) {
 		const connection = Connections[seat.userID];
 		if (!connection) continue;

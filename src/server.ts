@@ -90,6 +90,7 @@ import {
 	isSeatUserID,
 	recordSeatReady,
 	SeatRefusals,
+	placeInSeatOrder,
 	setSeatConnected,
 } from "./hosted/HostedSessions.js";
 
@@ -1985,8 +1986,10 @@ function joinSession(sessionID: SessionID, userID: UserID, defaultSessionSetting
 		const sess = Sessions[sessionID];
 		if (sess.hosted) {
 			if (!holdsSeat(sess, userID)) return refuse(`This session (${sessionID}) only admits its listed players.`);
-			if (!sess.drafting) addUserToSession(userID, sessionID);
-			else if (userID in sess.disconnectedUsers) sess.reconnectUser(userID);
+			if (!sess.drafting) {
+				placeInSeatOrder(sess, userID);
+				addUserToSession(userID, sessionID);
+			} else if (userID in sess.disconnectedUsers) sess.reconnectUser(userID);
 			else if (!sess.users.has(userID)) return refuse(`This session (${sessionID}) is currently drafting.`);
 			setSeatConnected(sess, userID, true);
 			return;
