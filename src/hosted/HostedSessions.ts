@@ -252,10 +252,8 @@ function seatOrder(session: Session, joining?: UserID): UserID[] {
 }
 
 /**
- * Shows the room in seat order: userOrder is the seating Draftmancer displays, and a hosted session's seating is its
- * organizer's. Called when the seats change while the session gathers. An unchanged order sends nothing, since every
- * seating list the players receive resets their ready indicators. A player leaving keeps the others' order (Draftmancer
- * only takes them out of userOrder); a player joining is placed by placeInSeatOrder.
+ * Shows the gathering room the organizer's seat order (userOrder is what Draftmancer displays). An unchanged order
+ * sends nothing, since every seating list resets the players' ready indicators.
  */
 export function showSeatOrder(session: Session) {
 	if (notGathering(session)) return;

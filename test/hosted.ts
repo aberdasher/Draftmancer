@@ -451,11 +451,16 @@ describe("Hosted sessions", function () {
 				expect(again.status).to.equal(409);
 			});
 
+			/** The seat name of `userID`, or the ID itself for a user with no seat. */
+			const seatName = (session: (typeof Sessions)[string], userID: string) =>
+				session.seats.find((s) => s.userID === userID)?.name ?? userID;
+
 			/** Every seating list `c` receives from now on, as seat names. */
 			function watchSeating(session: (typeof Sessions)[string], c: ReturnType<typeof connectClient>) {
 				const lists: string[][] = [];
-				const nameOf = (userID: string) => session.seats.find((s) => s.userID === userID)?.name ?? userID;
-				c.on("sessionUsers", (users: { userID: string }[]) => lists.push(users.map((u) => nameOf(u.userID))));
+				c.on("sessionUsers", (users: { userID: string }[]) =>
+					lists.push(users.map((u) => seatName(session, u.userID)))
+				);
 				return lists;
 			}
 
@@ -500,12 +505,14 @@ describe("Hosted sessions", function () {
 				const { Bob } = await seatEveryone(session, ["Bob"]);
 				const seen = watchSeating(session, Bob.c);
 				for (const [n, name] of joining.entries()) {
-					if (n > 0) await seatEveryone(session, [name]);
 					const present = order.filter((o) => joining.slice(0, n + 1).includes(o));
-					if (n > 0) await until(() => seen.at(-1)?.length === present.length, `${name} to be shown`);
-					expect(
-						session.getSortedHumanPlayersIDs().map((id) => session.seats.find((s) => s.userID === id)!.name)
-					).to.deep.equal(present);
+					if (n > 0) {
+						await seatEveryone(session, [name]);
+						await until(() => seen.at(-1)?.length === present.length, `${name} to be shown`);
+					}
+					expect(session.getSortedHumanPlayersIDs().map((id) => seatName(session, id))).to.deep.equal(
+						present
+					);
 				}
 				for (const list of seen) expect(list).to.deep.equal(order.filter((o) => list.includes(o)));
 			});
@@ -531,8 +538,10 @@ describe("Hosted sessions", function () {
 				).to.equal(200);
 				await until(() => seen.at(-1)?.join() === "Carol,Alice", "Bob to be sent away");
 				// Bob, unseated but still connected for a moment, is never shown ahead of a seat.
-				for (const list of seen) expect(list.filter((n) => n !== bob)).to.deep.equal(["Carol", "Alice"]);
-				for (const list of seen) if (list.includes(bob)) expect(list.at(-1)).to.equal(bob);
+				for (const list of seen) {
+					expect(list.filter((n) => n !== bob)).to.deep.equal(["Carol", "Alice"]);
+					if (list.includes(bob)) expect(list.at(-1)).to.equal(bob);
+				}
 			});
 
 			it("a seat holder rejoining an ended draft is not reseated", async function () {
@@ -547,8 +556,7 @@ describe("Hosted sessions", function () {
 				session.setSeating = (seating) => (++reseated, setSeating(seating));
 				joined.Bob.c.disconnect();
 				await until(() => !session.seats[1].connected, "Bob to leave");
-				connect(session.id, "Bob");
-				await until(() => session.seats[1].connected, "Bob to rejoin");
+				await seatEveryone(session, ["Bob"]);
 				expect(reseated).to.equal(0);
 			});
 
